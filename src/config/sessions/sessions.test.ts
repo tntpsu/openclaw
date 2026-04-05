@@ -21,7 +21,10 @@ import {
   validateSessionId,
 } from "./paths.js";
 import { resolveSessionResetPolicy } from "./reset.js";
-import { appendAssistantMessageToSessionTranscript } from "./transcript.js";
+import {
+  appendAssistantMessageToSessionTranscript,
+  appendUserMessageToSessionTranscript,
+} from "./transcript.js";
 import type { SessionEntry } from "./types.js";
 
 function useTempSessionsFixture(prefix: string) {
@@ -462,6 +465,50 @@ describe("appendAssistantMessageToSessionTranscript", () => {
     expect(result.ok).toBe(true);
     const lines = fs.readFileSync(sessionFile, "utf-8").trim().split("\n");
     expect(lines.length).toBe(3);
+  });
+});
+
+describe("appendUserMessageToSessionTranscript", () => {
+  const fixture = useTempSessionsFixture("user-transcript-test-");
+  const sessionId = "test-user-session-id";
+  const sessionKey = "test-user-session";
+
+  function writeTranscriptStore() {
+    fs.writeFileSync(
+      fixture.storePath(),
+      JSON.stringify({
+        [sessionKey]: {
+          sessionId,
+          chatType: "direct",
+          channel: "whatsapp",
+        },
+      }),
+      "utf-8",
+    );
+  }
+
+  it("creates transcript file and appends a mirrored inbound user message for valid session", async () => {
+    writeTranscriptStore();
+
+    const result = await appendUserMessageToSessionTranscript({
+      sessionKey,
+      text: "Conversation info...\n\nAgree",
+      idempotencyKey: "mirror-user:test-source-message",
+      storePath: fixture.storePath(),
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const lines = fs.readFileSync(result.sessionFile, "utf-8").trim().split("\n");
+      expect(lines.length).toBe(2);
+
+      const messageLine = JSON.parse(lines[1]);
+      expect(messageLine.type).toBe("message");
+      expect(messageLine.message.role).toBe("user");
+      expect(messageLine.message.content[0].type).toBe("text");
+      expect(messageLine.message.content[0].text).toContain("Agree");
+      expect(messageLine.message.idempotencyKey).toBe("mirror-user:test-source-message");
+    }
   });
 });
 

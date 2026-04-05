@@ -29,6 +29,7 @@ import {
   resolveDmGroupAccessWithCommandGate,
 } from "openclaw/plugin-sdk/security-runtime";
 import { jidToE164, normalizeE164 } from "openclaw/plugin-sdk/text-runtime";
+import { appendUserMessageToSessionTranscript } from "../../../../../src/config/sessions/transcript.js";
 import { resolveWhatsAppAccount } from "../../accounts.js";
 import { newConnectionId } from "../../reconnect.js";
 import { formatError } from "../../session.js";
@@ -121,6 +122,19 @@ function resolvePinnedMainDmRecipient(params: {
     allowFrom: account.allowFrom,
     normalizeEntry: (entry) => normalizeE164(entry),
   });
+}
+
+function isSameNumberSelfChat(msg: WebInboundMsg): boolean {
+  if (msg.chatType === "group") {
+    return false;
+  }
+  const normalizedFrom = normalizeE164(msg.from ?? "");
+  if (!normalizedFrom) {
+    return false;
+  }
+  const normalizedSelf = normalizeE164(msg.selfE164 ?? "");
+  const normalizedTo = normalizeE164(msg.to ?? "");
+  return normalizedFrom === normalizedSelf || normalizedFrom === normalizedTo;
 }
 
 export async function processMessage(params: {
@@ -275,10 +289,7 @@ export async function processMessage(params: {
     channel: "whatsapp",
     accountId: params.route.accountId,
   });
-  const isSelfChat =
-    params.msg.chatType !== "group" &&
-    Boolean(params.msg.selfE164) &&
-    normalizeE164(params.msg.from) === normalizeE164(params.msg.selfE164 ?? "");
+  const isSelfChat = isSameNumberSelfChat(params.msg);
   const responsePrefix =
     prefixOptions.responsePrefix ??
     (configuredResponsePrefix === undefined && isSelfChat
@@ -387,6 +398,37 @@ export async function processMessage(params: {
     );
   });
   trackBackgroundTask(params.backgroundTasks, metaTask);
+
+  // Same-number self-chat is used as a strict operator lane by the external
+  // duck_phase2 bridge. Keep recording inbound messages for that bridge, but
+  // do not let the generic model auto-reply path run or it will race the
+  // bridge and create self-echo loops.
+  if (isSelfChat) {
+    const transcriptMirrorTask = appendUserMessageToSessionTranscript({
+      agentId: params.route.agentId,
+      sessionKey: params.route.sessionKey,
+      text: combinedBody,
+      idempotencyKey: params.msg.id ? `whatsapp-selfchat-inbound:${params.msg.id}` : undefined,
+      storePath,
+    }).catch((err) => {
+      params.replyLogger.warn(
+        {
+          error: formatError(err),
+          sessionKey: params.route.sessionKey,
+          messageId: params.msg.id ?? null,
+        },
+        "failed mirroring WhatsApp self-chat inbound message to transcript",
+      );
+    });
+    trackBackgroundTask(params.backgroundTasks, transcriptMirrorTask);
+    logVerbose(
+      "Skipping generic WhatsApp auto-reply for self-chat; external operator bridge owns this lane",
+    );
+    if (shouldClearGroupHistory) {
+      params.groupHistories.set(params.groupHistoryKey, []);
+    }
+    return false;
+  }
 
   const { queuedFinal } = await dispatchReplyWithBufferedBlockDispatcher({
     ctx: ctxPayload,

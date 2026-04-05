@@ -66,7 +66,7 @@ interface OllamaTool {
 interface OllamaToolCall {
   function: {
     name: string;
-    arguments: Record<string, unknown>;
+    arguments: Record<string, unknown> | string | null | undefined;
   };
 }
 
@@ -192,6 +192,28 @@ function quoteUnsafeIntegerLiterals(input: string): string {
 
 function parseJsonPreservingUnsafeIntegers(input: string): unknown {
   return JSON.parse(quoteUnsafeIntegerLiterals(input)) as unknown;
+}
+
+function normalizeOllamaToolArguments(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === "string") {
+    try {
+      const parsed = parseJsonPreservingUnsafeIntegers(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      log.warn("Ollama tool arguments string did not parse to an object; falling back to {}");
+    } catch (error) {
+      log.warn(
+        `Failed to parse Ollama tool arguments string; falling back to {}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+  return {};
 }
 
 // ── Ollama /api/chat response types ─────────────────────────────────────────
@@ -355,7 +377,7 @@ export function buildAssistantMessage(
         type: "toolCall",
         id: `ollama_call_${randomUUID()}`,
         name: tc.function.name,
-        arguments: tc.function.arguments,
+        arguments: normalizeOllamaToolArguments(tc.function.arguments),
       });
     }
   }

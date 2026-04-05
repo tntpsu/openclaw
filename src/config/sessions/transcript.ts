@@ -217,6 +217,101 @@ export async function appendAssistantMessageToSessionTranscript(params: {
   return { ok: true, sessionFile };
 }
 
+export async function appendUserMessageToSessionTranscript(params: {
+  agentId?: string;
+  sessionKey: string;
+  text?: string;
+  mediaUrls?: string[];
+  idempotencyKey?: string;
+  /** Optional override for store path (mostly for tests). */
+  storePath?: string;
+}): Promise<{ ok: true; sessionFile: string } | { ok: false; reason: string }> {
+  const sessionKey = params.sessionKey.trim();
+  if (!sessionKey) {
+    return { ok: false, reason: "missing sessionKey" };
+  }
+
+  const mirrorText = resolveMirroredTranscriptText({
+    text: params.text,
+    mediaUrls: params.mediaUrls,
+  });
+  if (!mirrorText) {
+    return { ok: false, reason: "empty text" };
+  }
+
+  const storePath = params.storePath ?? resolveDefaultSessionStorePath(params.agentId);
+  const store = loadSessionStore(storePath, { skipCache: true });
+  const entry = store[sessionKey] as SessionEntry | undefined;
+  if (!entry?.sessionId) {
+    return { ok: false, reason: `unknown sessionKey: ${sessionKey}` };
+  }
+
+  let sessionFile: string;
+  try {
+    const resolvedSessionFile = await resolveAndPersistSessionFile({
+      sessionId: entry.sessionId,
+      sessionKey,
+      sessionStore: store,
+      storePath,
+      sessionEntry: entry,
+      agentId: params.agentId,
+      sessionsDir: path.dirname(storePath),
+    });
+    sessionFile = resolvedSessionFile.sessionFile;
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  await ensureSessionHeader({ sessionFile, sessionId: entry.sessionId });
+
+  if (
+    params.idempotencyKey &&
+    (await transcriptHasIdempotencyKey(sessionFile, params.idempotencyKey))
+  ) {
+    return { ok: true, sessionFile };
+  }
+
+  const hadAssistantMessage = await transcriptHasAssistantMessage(sessionFile);
+  const sessionManager = SessionManager.open(sessionFile);
+  sessionManager.appendMessage({
+    role: "user",
+    content: [{ type: "text", text: mirrorText }],
+    api: "openai-responses",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0,
+      },
+    },
+    stopReason: "stop",
+    timestamp: Date.now(),
+    ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+  });
+
+  if (!hadAssistantMessage) {
+    const latestEntry = sessionManager.getEntries().at(-1);
+    if (latestEntry?.type === "message" && latestEntry.message.role === "user") {
+      await fs.promises.appendFile(sessionFile, `${JSON.stringify(latestEntry)}\n`, "utf-8");
+    }
+  }
+
+  emitSessionTranscriptUpdate(sessionFile);
+  return { ok: true, sessionFile };
+}
+
 async function transcriptHasIdempotencyKey(
   transcriptPath: string,
   idempotencyKey: string,
@@ -230,6 +325,31 @@ async function transcriptHasIdempotencyKey(
       try {
         const parsed = JSON.parse(line) as { message?: { idempotencyKey?: unknown } };
         if (parsed.message?.idempotencyKey === idempotencyKey) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function transcriptHasAssistantMessage(transcriptPath: string): Promise<boolean> {
+  try {
+    const raw = await fs.promises.readFile(transcriptPath, "utf-8");
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(line) as {
+          type?: string;
+          message?: { role?: unknown };
+        };
+        if (parsed.type === "message" && parsed.message?.role === "assistant") {
           return true;
         }
       } catch {

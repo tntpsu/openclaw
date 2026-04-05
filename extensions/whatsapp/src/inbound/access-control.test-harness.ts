@@ -44,4 +44,22 @@ vi.mock("openclaw/plugin-sdk/config-runtime", async (importOriginal) => {
 vi.mock("openclaw/plugin-sdk/conversation-runtime", () => ({
   readChannelAllowFromStore: (...args: unknown[]) => readAllowFromStoreMock(...args),
   upsertChannelPairingRequest: (...args: unknown[]) => upsertPairingRequestMock(...args),
+  issuePairingChallenge: async (params: {
+    senderId: string;
+    meta?: Record<string, unknown>;
+    upsertPairingRequest: (args: {
+      id: string;
+      meta?: Record<string, unknown>;
+    }) => Promise<unknown>;
+    onCreated?: () => void;
+    sendPairingReply: (text: string) => Promise<unknown>;
+  }) => {
+    await params.upsertPairingRequest({
+      id: params.senderId,
+      meta: params.meta,
+    });
+    params.onCreated?.();
+    await params.sendPairingReply("Pairing required");
+    return { ok: true };
+  },
 }));

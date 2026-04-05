@@ -146,13 +146,6 @@ describe("web processMessage inbound context", () => {
     );
   }
 
-  function getDispatcherResponsePrefix() {
-    // oxlint-disable-next-line typescript/no-explicit-any
-    const dispatcherOptions = (capturedDispatchParams as any)?.dispatcherOptions;
-    // oxlint-disable-next-line typescript/no-explicit-any
-    return dispatcherOptions?.responsePrefix as string | undefined;
-  }
-
   it("passes a finalized MsgContext to the dispatcher", async () => {
     await processMessage(
       makeProcessMessageArgs({
@@ -209,7 +202,7 @@ describe("web processMessage inbound context", () => {
     expect(ctx.OriginatingTo).not.toBe(ctx.To);
   });
 
-  it("defaults responsePrefix to identity name in self-chats when unset", async () => {
+  it("skips the generic dispatcher for explicit self-chat DMs", async () => {
     await processSelfDirectMessage({
       agents: {
         list: [
@@ -224,16 +217,29 @@ describe("web processMessage inbound context", () => {
       session: { store: sessionStorePath },
     } as unknown as ReturnType<typeof import("../../../../../src/config/config.js").loadConfig>);
 
-    expect(getDispatcherResponsePrefix()).toBe("[Mainbot]");
+    expect(capturedDispatchParams).toBeUndefined();
   });
 
-  it("does not force an [openclaw] response prefix in self-chats when identity is unset", async () => {
-    await processSelfDirectMessage({
-      messages: {},
-      session: { store: sessionStorePath },
-    } as unknown as ReturnType<typeof import("../../../../../src/config/config.js").loadConfig>);
+  it("treats same-number DMs as self-chat even when selfE164 is missing", async () => {
+    await processMessage(
+      makeProcessMessageArgs({
+        routeSessionKey: "agent:main:whatsapp:direct:+1555",
+        groupHistoryKey: "+1555",
+        cfg: {
+          messages: {},
+          session: { store: sessionStorePath },
+        } as unknown as ReturnType<typeof import("../../../../../src/config/config.js").loadConfig>,
+        msg: {
+          id: "msg-self-fallback",
+          from: "+1555",
+          to: "+1555",
+          chatType: "direct",
+          body: "hi",
+        },
+      }),
+    );
 
-    expect(getDispatcherResponsePrefix()).toBeUndefined();
+    expect(capturedDispatchParams).toBeUndefined();
   });
 
   it("clears pending group history when the dispatcher does not queue a final reply", async () => {
